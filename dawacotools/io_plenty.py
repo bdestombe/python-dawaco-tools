@@ -1,6 +1,8 @@
 """I/O functions for interfacing with the Plenty management system."""
 
-# TAGS
+import ast
+from collections.abc import Callable
+
 import numpy as np
 import pandas as pd
 
@@ -9,8 +11,10 @@ CAWPXX_LT10C  # ICAS pand niveau middenkom
 HEW9XX_LT50C  # IKIEF pand niveau pand 9
 """
 
+MpcodeFilter = Callable[[str], bool]
+
 # relate mpcode to sec_pa tag
-secs_pa_fun = {
+secs_pa_fun: dict[str, MpcodeFilter] = {
     "CAWP01": lambda s: "PCP 1" in s,
     "CAWP02": lambda s: "PCP 2" in s,
     "CAWP03": lambda s: "PCP 3" in s,
@@ -42,7 +46,7 @@ secs_pa_fun = {
     "HEW4AA": lambda s: "PM4" in s,
     "HEWPAF": lambda s: "PMHP" in s,
     "BEWARU": lambda s: "PBA" in s,
-    "BEWBRU": lambda s: "PBB    " in s,
+    "BEWBRU": lambda s: "PBB" in s,
     "BEWCRU": lambda s: "PBC" in s,
     "BEWPRU": lambda s: "PBHP" in s,
     "HEW801": lambda s: s == "PM8 01",
@@ -234,6 +238,41 @@ tra_alias = {
     "Gooi-Huizen-Ont": "-(HNWHAA)",
     "Gooi-Tot-Ont": "-(LAWLAAZUID + LAWLAANOORD + HNWHAA)",
 }
+
+
+def _expression_names(expression: str) -> set[str]:
+    return {node.id for node in ast.walk(ast.parse(expression, mode="eval")) if isinstance(node, ast.Name)}
+
+
+def _resolve_sec_pa_fun_keys(name: str, seen: frozenset[str] = frozenset()) -> frozenset[str]:
+    if name in seen:
+        return frozenset()
+    if name in secs_pa_fun:
+        return frozenset({name})
+    if name in tra_alias:
+        expression = tra_alias[name]
+    elif name in secs_pa_flow:
+        expression = secs_pa_flow[name]
+    elif "_" in name:
+        sec_pa_key = name.split("_", maxsplit=1)[0]
+        if sec_pa_key in secs_pa_fun:
+            return frozenset({sec_pa_key})
+        return frozenset()
+    else:
+        return frozenset()
+
+    sec_pa_fun_keys: set[str] = set()
+    for dependency in _expression_names(expression):
+        sec_pa_fun_keys.update(_resolve_sec_pa_fun_keys(dependency, seen | {name}))
+    return frozenset(sec_pa_fun_keys)
+
+
+def _make_tra_alias_fun(sec_pa_fun_keys: frozenset[str]) -> MpcodeFilter:
+    return lambda s: any(secs_pa_fun[key](s) for key in sec_pa_fun_keys)
+
+
+tra_alias_fun: dict[str, MpcodeFilter] = {key: _make_tra_alias_fun(_resolve_sec_pa_fun_keys(key)) for key in tra_alias}
+
 
 PLENTY_DAILY_SUM_FLAG = 5.0
 PLENTY_MAX_ABS_VALUE = 10000.0
