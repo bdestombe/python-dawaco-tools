@@ -239,6 +239,39 @@ meteo_pars = {
 }
 
 
+def _meteo_date_expression(day: int, dialect_name: str) -> str:
+    if dialect_name == "sqlite":
+        month_start = "date(printf('%04d-%02d-01', Jaar, Maand))"
+        month_days = f"CAST(strftime('%d', date({month_start}, '+1 month', '-1 day')) AS INTEGER)"
+        return f"CASE WHEN {day} <= {month_days} THEN date({month_start}, '+{day - 1} days') END"
+
+    if dialect_name == "mssql":
+        month_start = "DATEFROMPARTS(CAST(Jaar AS int), CAST(Maand AS int), 1)"
+        month_days = f"DAY(EOMONTH({month_start}))"
+        return f"CASE WHEN {day} <= {month_days} THEN DATEADD(day, {day - 1}, {month_start}) END"
+
+    msg = f"Unsupported database dialect for meteo date construction: {dialect_name!r}"
+    raise ValueError(msg)
+
+
+def _meteo_timeseries_query(dialect_name: str) -> str:
+    metwaar_table = _table("metwaar")
+    return (
+        "SELECT datum, waarde\nFROM (\n"
+        + "\nUNION ALL\n".join(
+            "SELECT "
+            + _meteo_date_expression(day, dialect_name)
+            + " AS datum, "
+            + _validate_sql_identifier(f"W_d{day}")
+            + " AS waarde\nFROM "
+            + metwaar_table
+            + "\nWHERE code = :statcode and code_par = :metpar"
+            for day in range(1, 32)
+        )
+        + "\n) AS meteo_values\nWHERE datum IS NOT NULL\nORDER BY datum"
+    )
+
+
 def _meteo_station_frame() -> pd.DataFrame:
     return pd.DataFrame(meteo_arr, columns=pd.Index(meteo_header))
 
@@ -363,6 +396,24 @@ def fuzzy_match_mpcode(
         return query, params
 
     return query
+
+
+def _filter_selection_where_clause(
+    table_alias: str,
+    mpcode=None,
+    filternr=None,
+    *,
+    partial_match_mpcode=True,
+) -> tuple[str, dict[str, object]]:
+    where_clause, params = fuzzy_match_mpcode(
+        mpcode=mpcode,
+        filternr=filternr,
+        partial_match_mpcode=partial_match_mpcode,
+        mpcode_sql_name=f"{table_alias}.MpCode",
+        filternr_sql_name=f"{table_alias}.Filtnr",
+        return_params=True,
+    )
+    return where_clause.rstrip(), params
 
 
 def get_daw_filters(
@@ -711,24 +762,17 @@ def get_daw_ts_meteo(statcode, mettype):
         msg = "not a valid mettype"
         raise ValueError(msg)
 
-    q = _sql("SELECT * FROM {metwaar} WHERE code = :statcode and code_par = :metpar ", metwaar=_table("metwaar"))
+    q = _meteo_timeseries_query(get_engine().dialect.name)
     b = _read_sql_query(q, params={"statcode": statcode, "metpar": meteo_pars[mettype]})
-    waarnemingen = b[[s for s in b.columns if "W_d" in s]].values.reshape(-1)
-    jaar = np.repeat(b.Jaar.values, 31).astype(int).astype(str)
-    maand = np.repeat(b.Maand.values, 31).astype(int).astype(str)
-    dag = np.tile(np.arange(1, 32), len(b)).astype(int).astype(str)
-    dates_str = np.array([x1 + "-" + x2 + "-" + x3 for x1, x2, x3 in zip(jaar, maand, dag, strict=True)])
+    waarnemingen = b["waarde"].to_numpy()
 
     # sometimes missing value is -99 and sometimes 0.
-    dates = pd.to_datetime(dates_str, format="%Y-%m-%d", errors="coerce")
-    mask = np.logical_and(waarnemingen != METEO_MISSING_VALUE, ~pd.isnull(dates))
-
-    # Is an error made if there are multiple values?
-    # print('Missing value: ', np.unique(waarnemingen[pd.isnull(dates)]))
+    dates = pd.to_datetime(b["datum"], errors="coerce")
+    mask = np.logical_and(waarnemingen != METEO_MISSING_VALUE, dates.notna().to_numpy())
 
     return pd.Series(
         data=waarnemingen[mask],
-        index=dates[mask],
+        index=pd.DatetimeIndex(dates[mask]),
         name="Station " + statcode + " - " + mettype,
     )
 
@@ -771,6 +815,268 @@ def get_daw_ts_stijghgt(mpcode=None, filternr=None):
     )
     out = out.sort_index()
     return identify_data_gaps(out)
+
+
+def get_daw_sensorchange(
+    mpcode: str | Iterable[str] | None = None,
+    filternr: float | str | Iterable[int | float | str] | None = None,
+    typechange: str = "inout",
+    *,
+    partial_match_mpcode: bool = True,
+) -> pd.DataFrame:
+    """
+    Return sensor change dates for monitoring point filters.
+
+    Parameters
+    ----------
+    mpcode : str or iterable of str, optional
+        Monitoring point code selection. By default, values are matched as
+        substrings, matching the fuzzy behavior of ``get_daw_filters``.
+    filternr : int or iterable of int, optional
+        Filter number selection.
+    typechange : {"inout", "in", "out"}, default "inout"
+        Select all sensor changes, only sensor placements, or only removals.
+    partial_match_mpcode : bool, default True
+        Whether to match ``mpcode`` values by substring.
+
+    Returns
+    -------
+    pandas.DataFrame
+        Sensor changes with columns ``Datum``, ``MpCode``, ``Filtnr``, and
+        ``Type_Wijz``. ``Datum`` combines the DAWACO date and time columns.
+        Rows are sorted by timestamp with a consecutive integer index.
+    """
+    typechange_options = {"inout": None, "in": "I", "out": "O"}
+    try:
+        typechange_value = typechange_options[typechange.lower()]
+    except (AttributeError, KeyError):
+        msg = "typechange must be one of 'inout', 'in', or 'out'"
+        raise ValueError(msg) from None
+
+    where_clause, params = _filter_selection_where_clause(
+        "DrukmetW",
+        mpcode=mpcode,
+        filternr=filternr,
+        partial_match_mpcode=partial_match_mpcode,
+    )
+    if typechange_value is not None:
+        prefix = "WHERE " if not where_clause else " AND "
+        where_clause += prefix + "DrukmetW.Type_Wijz = :typechange"
+        params["typechange"] = typechange_value
+
+    query = (
+        _sql(  # noqa: S608
+            """
+    SELECT Datum, Tijd, MpCode, Filtnr, Type_Wijz
+    FROM {DrukmetW} as DrukmetW
+    """,
+            DrukmetW=_table("DrukmetW"),
+        )
+        + where_clause
+        + "\nORDER BY Datum, Tijd"
+    )
+
+    sensor_changes = _read_sql_query(query, params=params, dtype={"Filtnr": int})
+    sensor_changes["Datum"] = pd.to_datetime(
+        sensor_changes["Datum"].astype(str) + " " + sensor_changes.pop("Tijd").astype(str),
+        errors="coerce",
+    )
+    return sensor_changes.sort_values("Datum", kind="stable").reset_index(drop=True)
+
+
+def _datetime_from_date_time(dataframe: pd.DataFrame, date_column: str, time_column: str) -> pd.Series:
+    return pd.to_datetime(
+        dataframe[date_column].astype(str) + " " + dataframe.pop(time_column).fillna("").astype(str),
+        errors="coerce",
+    )
+
+
+def _get_daw_joined_filter_access(
+    table_name: str,
+    source_label: str,
+    mpcode=None,
+    filternr=None,
+    *,
+    partial_match_mpcode=True,
+    table_alias="AccessLog",
+    date_column="Datum",
+    time_column="Tijd",
+    extra_condition: str | None = None,
+    extra_params: dict[str, object] | None = None,
+) -> pd.DataFrame:
+    filters_alias = "Filters"
+    where_clause, params = _filter_selection_where_clause(
+        filters_alias,
+        mpcode=mpcode,
+        filternr=filternr,
+        partial_match_mpcode=partial_match_mpcode,
+    )
+    if extra_condition is not None:
+        prefix = "WHERE " if not where_clause else " AND "
+        where_clause += prefix + extra_condition
+    if extra_params is not None:
+        params.update(extra_params)
+
+    query = (
+        _sql(  # noqa: S608
+            """
+    SELECT {AccessLog}.{date_column} AS Datum, {AccessLog}.{time_column} AS Tijd, Filters.MpCode, Filters.Filtnr
+    FROM {access_log} as {AccessLog}
+    INNER JOIN {filters} as Filters on Filters.RECNUM = {AccessLog}.Filtrec
+    """,
+            AccessLog=table_alias,
+            date_column=date_column,
+            time_column=time_column,
+            access_log=_table(table_name),
+            filters=_table("Filters"),
+        )
+        + where_clause
+        + "\nORDER BY "
+        + table_alias
+        + "."
+        + date_column
+        + ", "
+        + table_alias
+        + "."
+        + time_column
+    )
+
+    access_log = _read_sql_query(query, params=params, dtype={"Filtnr": int})
+    access_log["Datum"] = _datetime_from_date_time(access_log, "Datum", "Tijd")
+    access_log["Type"] = source_label
+    return access_log
+
+
+def _get_daw_refpunt_adjustments(mpcode=None, filternr=None, *, partial_match_mpcode=True) -> pd.DataFrame:
+    where_clause, params = _filter_selection_where_clause(
+        "Filters",
+        mpcode=mpcode,
+        filternr=filternr,
+        partial_match_mpcode=partial_match_mpcode,
+    )
+    prefix = "WHERE " if not where_clause else " AND "
+    where_clause += prefix + "Refpunt.Type = :refpunt_type"
+    params["refpunt_type"] = "A"
+
+    query = (
+        _sql(  # noqa: S608
+            """
+    SELECT Refpunt.Datum AS Datum, Refpunt.Tijd AS Tijd, Filters.MpCode, Filters.Filtnr
+    FROM {refpunt} as Refpunt
+    INNER JOIN {filters} as Filters on Filters.RECNUM = Refpunt.Filtrec
+    """,
+            refpunt=_table("Refpunt"),
+            filters=_table("Filters"),
+        )
+        + where_clause
+        + "\nORDER BY Datum, Tijd"
+    )
+    refpunt = _read_sql_query(query, params=params, dtype={"Filtnr": int})
+    refpunt["Datum"] = _datetime_from_date_time(refpunt, "Datum", "Tijd")
+    refpunt["Type"] = "refpunt_adjustment"
+    return refpunt
+
+
+def _get_daw_water_quality_samples(mpcode=None, filternr=None, *, partial_match_mpcode=True) -> pd.DataFrame:
+    where_clause, params = _filter_selection_where_clause(
+        "Filters",
+        mpcode=mpcode,
+        filternr=filternr,
+        partial_match_mpcode=partial_match_mpcode,
+    )
+
+    query = (
+        _sql(  # noqa: S608
+            """
+    SELECT GwkMon.datum AS Datum, Filters.MpCode, Filters.Filtnr
+    FROM {gwkmon} as GwkMon
+    INNER JOIN {filters} as Filters on Filters.RECNUM = GwkMon.Filtrec
+    """,
+            gwkmon=_table("gwkmon"),
+            filters=_table("Filters"),
+        )
+        + where_clause
+        + "\nORDER BY GwkMon.datum"
+    )
+
+    water_quality_samples = _read_sql_query(query, params=params, dtype={"Filtnr": int})
+    water_quality_samples["Datum"] = pd.to_datetime(water_quality_samples["Datum"], errors="coerce")
+    water_quality_samples["Type"] = "water_quality_sample"
+    return water_quality_samples
+
+
+def get_daw_accesstowell(
+    mpcode: str | Iterable[str] | None = None,
+    filternr: float | str | Iterable[int | float | str] | None = None,
+    *,
+    partial_match_mpcode: bool = True,
+) -> pd.DataFrame:
+    """
+    Return logged dates when a monitoring well was accessed.
+
+    The access log combines sensor changes, validated hand measurements, hand
+    measurements, reference-height adjustments, and water-quality samples.
+
+    Parameters
+    ----------
+    mpcode : str or iterable of str, optional
+        Monitoring point codes, matched as substrings by default.
+    filternr : int or iterable of int, optional
+        Filter number selection.
+    partial_match_mpcode : bool, default True
+        Whether to match monitoring point codes by substring.
+
+    Returns
+    -------
+    pandas.DataFrame
+        Access events with columns ``Datum``, ``MpCode``, ``Filtnr``, and
+        ``Type``, sorted by timestamp with a consecutive integer index.
+        Different event sources at the same timestamp are retained.
+    """
+    access_logs = [
+        get_daw_sensorchange(
+            mpcode=mpcode,
+            filternr=filternr,
+            partial_match_mpcode=partial_match_mpcode,
+        )
+        .rename(columns={"Type_Wijz": "Type"})
+        .replace({"Type": {"I": "sensorchange_in", "O": "sensorchange_out"}}),
+        _get_daw_joined_filter_access(
+            "StygCont",
+            "validated_hand_measurement",
+            mpcode=mpcode,
+            filternr=filternr,
+            partial_match_mpcode=partial_match_mpcode,
+            date_column="Cont_Dat",
+            time_column="Cont_Tijd",
+        ),
+        _get_daw_joined_filter_access(
+            "Stijghgt",
+            "hand_measurement",
+            mpcode=mpcode,
+            filternr=filternr,
+            partial_match_mpcode=partial_match_mpcode,
+            date_column="datum",
+            time_column="tijd",
+            extra_condition="AccessLog.Bron = :bron",
+            extra_params={"bron": "V"},
+        ),
+        _get_daw_water_quality_samples(
+            mpcode=mpcode,
+            filternr=filternr,
+            partial_match_mpcode=partial_match_mpcode,
+        ),
+        _get_daw_refpunt_adjustments(
+            mpcode=mpcode,
+            filternr=filternr,
+            partial_match_mpcode=partial_match_mpcode,
+        ),
+    ]
+
+    access_to_well = pd.concat(access_logs, ignore_index=True)
+    access_to_well = access_to_well.loc[:, ["Datum", "MpCode", "Filtnr", "Type"]]
+    access_to_well["Filtnr"] = access_to_well["Filtnr"].astype("Int64")
+    return access_to_well.sort_values("Datum", kind="stable").reset_index(drop=True)
 
 
 def get_daw_ts_temp(mpcode=None, filternr=None):
