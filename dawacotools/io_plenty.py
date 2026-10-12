@@ -13,7 +13,7 @@ HEW9XX_LT50C  # IKIEF pand niveau pand 9
 
 MpcodeFilter = Callable[[str], bool]
 
-# relate mpcode to sec_pa tag
+# relate mpcode to sec_pa tag. Should exclude vervallen
 secs_pa_fun: dict[str, MpcodeFilter] = {
     "CAWP01": lambda s: "PCP 1" in s,
     "CAWP02": lambda s: "PCP 2" in s,
@@ -396,7 +396,7 @@ def get_nput_dict(df: pd.DataFrame) -> dict[str, float]:
     nput_dict : dict
         Dictionary with the nput for each well in `df`
     """
-    ispomp = ispomp_filter(df)
+    ispomp = ispomp_filter(df) & df.Verval_datum.isna()
     mpcodes = df[ispomp].reset_index().MpCode
     u, counts = np.unique(list(map(mpcode_to_sec_pa_tag, mpcodes)), return_counts=True)
     nput_dict = {str(k): float(v) for k, v in zip(u, counts, strict=True)}
