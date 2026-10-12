@@ -1,10 +1,10 @@
-from dawacotools.io import get_daw_filters
-from dawacotools.io import get_daw_ts_temp
+import pandas as pd
 
-get_daw_ts_temp(mpcode="19CNL5150")
+from dawacotools.io import get_daw_filters
 
 filters = get_daw_filters(vervallen_filters_meenemen=True)
 print(filters)
-filters.to_excel("filters.xlsx")
-filters.to_file("filters_incl_vervallen.gpkg", driver="GPKG")
-filters.to_file("filters_incl_vervallen.geoJSON", driver="GeoJSON")
+today_str = pd.Timestamp.now().strftime("%Y%m%d")
+filters.to_excel(f"{today_str} - Filters_incl_vervallen.xlsx")
+filters.to_file(f"{today_str} - Filters_incl_vervallen.gpkg", driver="GPKG")
+filters.to_file(f"{today_str} - Filters_incl_vervallen.geoJSON", driver="GeoJSON")
