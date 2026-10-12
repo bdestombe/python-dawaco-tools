@@ -85,6 +85,22 @@ The CI test database in `tests\mock_dawaco.py` must remain fully synthetic. If y
 
 ## DAWACO database configuration
 
+### Monitoring well access events
+
+`dawacotools.get_daw_sensorchange()` returns sensor placement/removal events; use `typechange="in"` or
+`typechange="out"` to select one direction. `dawacotools.get_daw_accesstowell()` combines these events with
+validated hand measurements, hand measurements, reference-height adjustments, and water-quality samples.
+Both readers accept `mpcode` and `filternr` selections and return timestamp-sorted dataframes. Set
+`partial_match_mpcode=False` for exact monitoring point code matching.
+
+### Plenty alias membership
+
+`dawacotools.io_plenty.tra_alias_fun` maps each flow alias to a monitoring point predicate derived from its
+underlying Plenty tags, including nested aliases. An alias without a known monitoring point mapping matches
+no points. These predicates identify membership, not the sign or magnitude of a flow.
+
+### Connection settings
+
 By default, DAWACO SQL Server access uses ODBC Driver 18, database `Dawacoprod`, schema `dbo`, and `Authentication=ActiveDirectoryInteractive`. Users can override the Azure AD authentication mode without editing package code:
 
 ```powershell
