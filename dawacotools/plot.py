@@ -1,6 +1,7 @@
 """Plotting functions for visualizing groundwater and geological data."""
 
 from operator import itemgetter
+from weakref import ref
 
 import contextily as ctx
 import matplotlib.pyplot as plt
@@ -79,10 +80,11 @@ def label_lines_left(
         points = line.get_transform().transform(line.get_path().vertices)
         start, end = points[:-1], points[1:]
         crosses = (np.minimum(start[:, 0], end[:, 0]) <= x_pixel) & (x_pixel <= np.maximum(start[:, 0], end[:, 0]))
-        finite = np.isfinite(start).all(axis=1) & np.isfinite(end).all(axis=1)
-        for i in np.flatnonzero(crosses & finite & (start[:, 0] != end[:, 0])):
+        for i in np.flatnonzero(crosses & (start[:, 0] != end[:, 0])):
             x0, y0 = start[i]
             x1, y1 = end[i]
+            if not np.isfinite([x0, y0, x1, y1]).all():
+                continue
             y_pixel = y0 + (x_pixel - x0) * (y1 - y0) / (x1 - x0)
             if bottom <= y_pixel <= top:
                 labels.append((y_pixel, label, line.get_color()))
@@ -156,7 +158,7 @@ def _connect_gws_picker(ax, wells_by_line):
         display = line.get_transform().transform(points[candidates])
         distances = np.hypot(display[:, 0] - mouse.x, display[:, 1] - mouse.y)
         nearest = np.argmin(distances)
-        if mouse is last_mouse and distances[nearest] >= best_distance:
+        if last_mouse is not None and mouse is last_mouse() and distances[nearest] >= best_distance:
             return
 
         i = candidates[nearest]
@@ -165,7 +167,7 @@ def _connect_gws_picker(ax, wells_by_line):
         if not isinstance(timestamp, pd.Timestamp):
             return
 
-        last_mouse, best_distance = mouse, distances[nearest]
+        last_mouse, best_distance = ref(mouse), distances[nearest]
         date_text = timestamp.strftime("%Y-%m-%d" if timestamp == timestamp.normalize() else "%Y-%m-%d %H:%M")
         mpcode, filtnr = wells_by_line[line]
         x, value = points[i]
