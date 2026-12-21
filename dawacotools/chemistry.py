@@ -11,14 +11,15 @@ def get_daw_chemistry(
     *,
     parnr: int | None = None,
     parameter_name: str | None = None,
+    partial_match_mpcode: bool = False,
 ) -> pd.DataFrame:
     """
-    Return reported groundwater chemistry results for one monitoring point.
+    Return reported groundwater chemistry results for matching monitoring points.
 
     Parameters
     ----------
     mpcode : str
-        Monitoring-point code matched without substring expansion.
+        Non-blank monitoring-point code or substring.
     filternr : int, float or str, optional
         Filter number, if only one screen is wanted.
     parnr : int, optional
@@ -27,6 +28,9 @@ def get_daw_chemistry(
         Non-blank literal substring of the parameter name, matched without
         regard to case using the database's case rules. If ``parnr`` is also
         provided, both filters must match. Unnamed results do not match.
+    partial_match_mpcode : bool, default False
+        Look up monitoring-point codes containing ``mpcode`` as a
+        case-sensitive substring. Otherwise match the whole code.
 
     Returns
     -------
@@ -42,7 +46,7 @@ def get_daw_chemistry(
         raise ValueError(msg)
 
     where_clause, params = _filter_selection_where_clause(
-        "Filters", mpcode=mpcode, filternr=filternr, partial_match_mpcode=False
+        "Filters", mpcode=mpcode, filternr=filternr, partial_match_mpcode=partial_match_mpcode
     )
     if parnr is not None:
         where_clause += " AND GwkMet.Parnr = :parnr"

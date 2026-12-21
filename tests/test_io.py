@@ -314,6 +314,16 @@ def test_get_daw_chemistry_filters_exact_point_screen_and_parameter():
         dt.get_daw_chemistry(" ")
 
 
+def test_get_daw_chemistry_combines_partial_point_matching_with_other_filters():
+    results = dt.get_daw_chemistry("OCK00", filternr=1, parameter_name="parameter a", partial_match_mpcode=True)
+
+    assert results["Monrec"].tolist() == [301, 301, 302, 304]
+    assert set(results["MpCode"]) == {"MOCK001", "MOCK002"}
+    assert dt.get_daw_chemistry("OCK00", filternr=2, partial_match_mpcode=True)["Monrec"].tolist() == [303]
+    assert dt.get_daw_chemistry("OCK00", partial_match_mpcode=False).empty
+    assert dt.get_daw_chemistry("NO_MATCH", partial_match_mpcode=True).empty
+
+
 def test_get_daw_chemistry_filters_by_parameter_name_substring():
     results = dt.get_daw_chemistry("MOCK001", parameter_name="pArAmEtEr b")
 
