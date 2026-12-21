@@ -20,10 +20,10 @@ from xyzservices import TileProvider
 from dawacotools.colors import boorlegenda_dawaco, tno_colors
 from dawacotools.io import (
     df2gdf,
+    get_daw_accesstowell,
     get_daw_boring,
     get_daw_filters,
     get_daw_meteo_from_loc,
-    get_daw_mon_dates,
     get_daw_triwaco,
     get_daw_ts_stijghgt,
     get_nlmod_vertical_profile,
@@ -697,20 +697,24 @@ def plot_daw_mp(mpcode, fp_model_ds=None, dy_map=50.0, map_type="satelite"):
         label = f"{mpc}-F{f.Filtnr!s}" if distance == 0.0 else f"{mpc}-F{f.Filtnr!s} r={distance:.0f}m"
 
         gws = get_daw_ts_stijghgt(mpcode=mpc, filternr=f.Filtnr)
-        gws.plot(ax=ax_ts_gws, label=label, linewidth=0.7)
+        gws.plot(ax=ax_ts_gws, label=label, linewidth=0.7, x_compat=True)
         if gws.notna().any():
             line = ax_ts_gws.lines[-1]
             line.set_picker(GWS_PICK_RADIUS)
             wells_by_line[line] = (mpc, f.Filtnr)
 
-        mon_dates = get_daw_mon_dates(mpcode=mpc, filternr=f.Filtnr)
-
-        if len(mon_dates) > 0:
-            ax_ts_gws.plot([], [], linewidth=0.8, color="lightgrey", label="Monstername")
-
-            for mon_date in mon_dates:
-                ax_ts_gws.axvline(mon_date, linewidth=1.6, color="white", alpha=0.7)
-                ax_ts_gws.axvline(mon_date, linewidth=0.8, color="lightgrey")
+    events = get_daw_accesstowell(mpcode=mpcode, partial_match_mpcode=False).dropna(subset=["Datum"])
+    groups = events.groupby("Type")
+    for i, (event_type, group) in enumerate(groups):
+        ax_ts_gws.vlines(
+            group["Datum"],
+            i / groups.ngroups,
+            (i + 1) / groups.ngroups,
+            transform=ax_ts_gws.get_xaxis_transform(),
+            color=f"C{i}",
+            linewidth=0.8,
+            label=f"Puttoegang: {event_type}",
+        )
 
     ax_ts_gws.legend(fontsize="x-small")
     ax_ts_gws.set_ylabel("Grondwaterstand (mNAP)")

@@ -8,20 +8,26 @@ import numpy as np
 import pandas as pd
 import pytest
 import xarray as xr
+from matplotlib import dates
 from matplotlib.backend_bases import MouseButton, MouseEvent
+from matplotlib.collections import LineCollection
 
 import dawacotools as dt
 from dawacotools import plot as dawaco_plot
 
 
 @pytest.mark.parametrize(
-    ("gws_index", "date_text"),
+    ("has_events", "gws_index", "date_text"),
     [
-        (pd.date_range("2020-01-01", periods=2, freq="D"), "2020-01-02"),
-        (pd.DatetimeIndex(["2020-01-01 01:00", "2020-01-02 02:30"]), "2020-01-02 02:30"),
+        (True, pd.date_range("2020-01-01", periods=4, freq="6h"), "2020-01-01 06:00"),
+        (
+            False,
+            pd.DatetimeIndex(["2020-01-01 01:00", "2020-01-02 02:30", "2020-01-04 02:30", "2020-01-05 06:00"]),
+            "2020-01-02 02:30",
+        ),
     ],
 )
-def test_plot_daw_mp_uses_filter_mpcode_column_and_triwaco_tuple_zlim(monkeypatch, gws_index, date_text):
+def test_plot_daw_mp_uses_filter_mpcode_column_and_triwaco_tuple_zlim(monkeypatch, has_events, gws_index, date_text):
     def fake_get_daw_boring(*_args, **_kwargs):
         return pd.DataFrame()
 
@@ -31,18 +37,26 @@ def test_plot_daw_mp_uses_filter_mpcode_column_and_triwaco_tuple_zlim(monkeypatc
     def fake_plot_knmi_meteo(*_args, **_kwargs):
         return None
 
-    def fake_get_daw_mon_dates(*_args, **_kwargs):
-        return []
+    event_dates = pd.to_datetime(["2020-01-01 06:00", "2020-01-01 06:00", "2020-01-01 18:00", None])
+
+    def fake_get_daw_accesstowell(mpcode, *, partial_match_mpcode):
+        assert mpcode == "MOCK001"
+        assert not partial_match_mpcode
+        events = pd.DataFrame({
+            "Datum": event_dates,
+            "Type": ["sensorchange_in", "water_quality_sample", "water_quality_sample", "hand_measurement"],
+        })
+        return events if has_events else events.iloc[:0]
 
     monkeypatch.setattr(dawaco_plot, "get_daw_boring", fake_get_daw_boring)
     monkeypatch.setattr(dawaco_plot, "plot_daw_mp_map", fake_plot_daw_mp_map)
     monkeypatch.setattr(dawaco_plot, "plot_knmi_meteo", fake_plot_knmi_meteo)
-    monkeypatch.setattr(dawaco_plot, "get_daw_mon_dates", fake_get_daw_mon_dates)
+    monkeypatch.setattr(dawaco_plot, "get_daw_accesstowell", fake_get_daw_accesstowell)
 
     def fake_get_daw_ts_stijghgt(mpcode, filternr):
         assert isinstance(mpcode, str)
         assert filternr in {1, 2}
-        return pd.Series([1.0, 1.1], index=gws_index, name="mNAP")
+        return pd.Series([1.0, 1.1, 1.2, 1.1], index=gws_index, name="mNAP")
 
     monkeypatch.setattr(dawaco_plot, "get_daw_ts_stijghgt", fake_get_daw_ts_stijghgt)
 
@@ -50,6 +64,20 @@ def test_plot_daw_mp_uses_filter_mpcode_column_and_triwaco_tuple_zlim(monkeypatc
 
     ax = fig.axes[0]
     line = next(line for line in ax.lines if line.get_label() == "MOCK001-F1")
+    np.testing.assert_array_equal(line.get_xdata(orig=False), dates.date2num(gws_index))
+    events = {group.get_label(): group for group in ax.collections if isinstance(group, LineCollection)}
+    if has_events:
+        assert set(events) == {"Puttoegang: sensorchange_in", "Puttoegang: water_quality_sample"}
+        morning, evening = dates.date2num(event_dates[[0, 2]])
+        np.testing.assert_array_equal(
+            events["Puttoegang: sensorchange_in"].get_segments(), [[[morning, 0], [morning, 0.5]]]
+        )
+        np.testing.assert_array_equal(
+            events["Puttoegang: water_quality_sample"].get_segments(),
+            [[[morning, 0.5], [morning, 1]], [[evening, 0.5], [evening, 1]]],
+        )
+    else:
+        assert not events
     assert line.pickable()
     assert {"MOCK001-F1", "MOCK001-F2"} <= {text.get_text() for text in ax.texts}
     fig.canvas.draw()
