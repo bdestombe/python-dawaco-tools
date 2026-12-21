@@ -5,7 +5,13 @@ import pandas as pd
 from dawacotools.io import _filter_selection_where_clause, _read_sql_query, _sql, _table
 
 
-def get_daw_chemistry(mpcode: str, filternr: float | str | None = None, *, parnr: int | None = None) -> pd.DataFrame:
+def get_daw_chemistry(
+    mpcode: str,
+    filternr: float | str | None = None,
+    *,
+    parnr: int | None = None,
+    parameter_name: str | None = None,
+) -> pd.DataFrame:
     """
     Return reported groundwater chemistry results for one monitoring point.
 
@@ -17,6 +23,10 @@ def get_daw_chemistry(mpcode: str, filternr: float | str | None = None, *, parnr
         Filter number, if only one screen is wanted.
     parnr : int, optional
         DAWACO parameter number.
+    parameter_name : str, optional
+        Non-blank literal substring of the parameter name, matched without
+        regard to case using the database's case rules. If ``parnr`` is also
+        provided, both filters must match. Unnamed results do not match.
 
     Returns
     -------
@@ -37,6 +47,13 @@ def get_daw_chemistry(mpcode: str, filternr: float | str | None = None, *, parnr
     if parnr is not None:
         where_clause += " AND GwkMet.Parnr = :parnr"
         params["parnr"] = parnr
+    if parameter_name is not None:
+        if not isinstance(parameter_name, str) or not parameter_name.strip():
+            msg = "parameter_name must be a non-blank string"
+            raise ValueError(msg)
+        escaped_name = parameter_name.translate(str.maketrans({char: f"!{char}" for char in "!%_["}))
+        where_clause += " AND LOWER(Naam) LIKE LOWER(:parameter_name) ESCAPE '!'"
+        params["parameter_name"] = f"%{escaped_name}%"
 
     query = (
         _sql(  # noqa: S608

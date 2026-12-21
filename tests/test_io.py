@@ -314,6 +314,26 @@ def test_get_daw_chemistry_filters_exact_point_screen_and_parameter():
         dt.get_daw_chemistry(" ")
 
 
+def test_get_daw_chemistry_filters_by_parameter_name_substring():
+    results = dt.get_daw_chemistry("MOCK001", parameter_name="pArAmEtEr b")
+
+    assert results["Monrec"].tolist() == [301, 303]
+    assert dt.get_daw_chemistry("MOCK001", parameter_name="parameter")["Parnr"].tolist() == [1, 1, 2, 1, 2]
+    assert dt.get_daw_chemistry("MOCK001", filternr=2, parameter_name="parameter b")["Monrec"].tolist() == [303]
+    assert dt.get_daw_chemistry("MOCK001", parnr=2, parameter_name="parameter b")["Monrec"].tolist() == [301, 303]
+    assert dt.get_daw_chemistry("MOCK001", parnr=1, parameter_name="parameter b").empty
+    assert dt.get_daw_chemistry("MOCK001", parameter_name="does not exist").empty
+    with pytest.raises(ValueError, match="parameter_name"):
+        dt.get_daw_chemistry("MOCK001", parameter_name=" ")
+
+
+@pytest.mark.parametrize("parameter_name", ["%", "_", "[B", "!"])
+def test_get_daw_chemistry_treats_name_search_characters_literally(parameter_name):
+    results = dt.get_daw_chemistry("MOCK001", parameter_name=parameter_name)
+
+    assert results["Parnr"].tolist() == [2, 2]
+
+
 def test_get_daw_ts_stijghgt_masks_sentinel_values_and_inserts_expected_gaps():
     series = dt.get_daw_ts_stijghgt(mpcode="MOCK001", filternr=1)
 

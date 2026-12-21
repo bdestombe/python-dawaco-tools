@@ -225,7 +225,7 @@ def _write_chemistry(connection: Connection) -> None:
     ]).to_sql("gwkmet", connection, index=False, if_exists="replace")
     pd.DataFrame([
         {"Parnr": 1, "Naam": "Synthetic parameter A", "Eenheid": "mg/L"},
-        {"Parnr": 2, "Naam": "Synthetic parameter B", "Eenheid": "ug/L"},
+        {"Parnr": 2, "Naam": "Synthetic parameter B [B_1] 5%!", "Eenheid": "ug/L"},
     ]).to_sql("gwkpar", connection, index=False, if_exists="replace")
 
 
