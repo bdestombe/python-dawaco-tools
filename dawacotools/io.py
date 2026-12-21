@@ -1237,17 +1237,18 @@ def get_nlmod_vertical_profile(model_ds, x, y, label, *, active_only=True):
 
 
 def get_regis_ds(rds_x, rds_y, keys=None):
-    """Return a REGIS dataset nearest to RD New coordinates."""
-    regis_ds = xr.open_dataset("https://dinodata.nl/opendap/REGIS/REGIS.nc")
-    dsi_r = regis_ds.sel(x=rds_x, y=rds_y, method="nearest")
+    """Return a REGIS profile nearest to RD New coordinates.
 
-    if keys is None:
-        dsi_r2 = dsi_r.compute().sel(layer=~np.isnan(dsi_r.bottom))
-
-    else:
-        dsi_r2 = dsi_r[keys].compute().sel(layer=~np.isnan(dsi_r.bottom))
-
-    return dsi_r2
+    Set ``DAWACOTOOLS_REGIS_PATH`` to use a local NetCDF file instead of
+    the default DINOloket endpoint.
+    """
+    source = os.environ.get("DAWACOTOOLS_REGIS_PATH") or "https://dinodata.nl/opendap/REGIS/REGIS.nc"
+    with xr.open_dataset(os.path.expanduser(source)) as regis_ds:
+        profile = regis_ds.sel(x=rds_x, y=rds_y, method="nearest")
+        valid_layers = profile.bottom.notnull().compute()
+        if keys is not None:
+            profile = profile[keys]
+        return profile.compute().sel(layer=valid_layers)
 
 
 def identify_data_gaps(series):

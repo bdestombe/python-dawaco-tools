@@ -3,6 +3,7 @@ from types import SimpleNamespace
 import numpy as np
 import pandas as pd
 import pytest
+import xarray as xr
 from sqlalchemy import create_engine
 
 import dawacotools as dt
@@ -53,6 +54,38 @@ def test_create_connection_string_accepts_user_specific_authentication(monkeypat
 
     assert "Authentication=ActiveDirectoryIntegrated;" in connection_string
     assert "Authentication=ActiveDirectoryPassword;" in explicit_connection_string
+
+
+@pytest.mark.parametrize("use_local_source", [False, True])
+def test_get_regis_ds_uses_optional_local_source(monkeypatch, tmp_path, use_local_source):
+    path = tmp_path / "regis.nc"
+    default_source = "https://dinodata.nl/opendap/REGIS/REGIS.nc"
+    dataset = xr.Dataset(
+        {
+            "bottom": (("layer", "y", "x"), [[[-2.0, -3.0]], [[-4.0, np.nan]]]),
+            "kh": (("layer", "y", "x"), [[[1.0, 2.0]], [[3.0, 4.0]]]),
+        },
+        coords={"layer": ["a", "b"], "x": [10, 20], "y": [30]},
+    )
+    if use_local_source:
+        dataset.to_netcdf(path)
+        monkeypatch.setenv("DAWACOTOOLS_REGIS_PATH", str(path))
+    else:
+        monkeypatch.delenv("DAWACOTOOLS_REGIS_PATH", raising=False)
+
+    open_dataset = xr.open_dataset
+
+    def open_expected_source(source):
+        assert source == (str(path) if use_local_source else default_source)
+        return open_dataset(source) if use_local_source else dataset
+
+    monkeypatch.setattr(dawaco_io.xr, "open_dataset", open_expected_source)
+
+    result = dawaco_io.get_regis_ds(19, 30, keys=["kh"])
+
+    if use_local_source:
+        path.unlink()
+    xr.testing.assert_identical(result, dataset[["kh"]].isel(x=1, y=0, layer=slice(0, 1)))
 
 
 def test_get_daw_mps_returns_synthetic_monitoring_points():
