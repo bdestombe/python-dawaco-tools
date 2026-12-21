@@ -384,19 +384,22 @@ def ispomp_filter(df: pd.DataFrame) -> pd.Series:
 
 
 def get_nput_dict(df: pd.DataFrame) -> dict[str, float]:
-    """Return a dictionary with the nput for each well in `df`.
+    """Count active pump rows in each sector represented in `df`.
 
     Parameters
     ----------
     df : pd.DataFrame
-        DataFrame with well data. Must contain the columns `MpCode` and `Soort`
+        Well metadata with `MpCode` and `Filtnr`. If `Verval_datum` is present,
+        pump rows with a non-null retirement date are not counted.
 
     Returns
     -------
     nput_dict : dict
-        Dictionary with the nput for each well in `df`
+        Active pump counts by sector.
     """
-    ispomp = ispomp_filter(df) & df.Verval_datum.isna()
+    ispomp = ispomp_filter(df)
+    if "Verval_datum" in df.columns:
+        ispomp &= df["Verval_datum"].isna()
     mpcodes = df[ispomp].reset_index().MpCode
     u, counts = np.unique(list(map(mpcode_to_sec_pa_tag, mpcodes)), return_counts=True)
     nput_dict = {str(k): float(v) for k, v in zip(u, counts, strict=True)}
@@ -405,21 +408,21 @@ def get_nput_dict(df: pd.DataFrame) -> dict[str, float]:
 
 
 def get_nput(df: pd.DataFrame) -> list[float]:
-    """Return the nput for each well in `df`.
+    """Return the active pump count for each well's sector.
 
     Parameters
     ----------
     df : pd.DataFrame
-        DataFrame with well data. Must contain the columns `MpCode` and `Soort`
+        Well metadata with `MpCode`, `Filtnr`, and optional `Verval_datum`.
 
     Returns
     -------
-    nput : np.ndarray
-        Nput for each well in `df`
+    nput : list of float
+        Sector counts, or NaN for non-pump rows and sectors without active pumps.
     """
     sec = get_sec_pa(df)
     nput_dict = get_nput_dict(df)
-    return [nput_dict[k] for k in sec]
+    return [nput_dict.get(k, np.nan) for k in sec]
 
 
 def _normalize_single_plenty_row(df_plenty: pd.Series | pd.DataFrame) -> pd.DataFrame:
@@ -461,16 +464,19 @@ def get_flow(df: pd.DataFrame, df_plenty: pd.Series | pd.DataFrame, *, divide_by
     Parameters
     ----------
     df : pd.DataFrame
-        DataFrame with well data. Must contain the columns `MpCode` and `Soort`
+        Well metadata with `MpCode`, `Filtnr`, and optional `Verval_datum`.
     df_plenty : pd.DataFrame
         Plenty data
     divide_by_nput : bool, optional
-        If True, the flow is divided by the nput
+        If True, divide sector flow by the active pump count in `df`.
+        The result is a sector estimate, not a measured flow per well;
+        retired rows can also carry this estimate.
 
     Returns
     -------
     flow : np.ndarray
-        One-dimensional flow array. Non-pump rows receive ``np.nan``.
+        One-dimensional flow array. Non-pump rows and normalized estimates
+        for sectors without active pumps receive ``np.nan``.
     """
     df_plenty = _normalize_single_plenty_row(df_plenty)
 
@@ -489,7 +495,7 @@ def get_flow(df: pd.DataFrame, df_plenty: pd.Series | pd.DataFrame, *, divide_by
 
     if divide_by_nput:
         nput_dict = get_nput_dict(df)
-        pa_flow_dict = {k: v / nput_dict[k] for k, v in zip(u_sec, u_pa_flow, strict=True)}
+        pa_flow_dict = {k: v / nput_dict.get(k, np.nan) for k, v in zip(u_sec, u_pa_flow, strict=True)}
     else:
         pa_flow_dict = dict(zip(u_sec, u_pa_flow, strict=True))
 
@@ -502,11 +508,11 @@ def get_flows(df: pd.DataFrame, df_plenty: pd.Series | pd.DataFrame, *, divide_b
     Parameters
     ----------
     df : pd.DataFrame
-        DataFrame with well data. Must contain the columns `MpCode` and `Soort`
+        Well metadata with `MpCode`, `Filtnr`, and optional `Verval_datum`.
     df_plenty : pd.DataFrame
         Plenty data
     divide_by_nput : bool, optional
-        If True, the flow is divided by the nput, otherwise the flow is returned without division by the nput
+        If True, divide sector flow by the active pump count in `df`.
 
     Returns
     -------
