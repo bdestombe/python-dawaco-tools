@@ -116,6 +116,29 @@ def test_get_flow_returns_1d_array_for_mixed_pump_and_non_pump_metadata(flow_fun
     np.testing.assert_allclose(flow, [-12.0, np.nan], equal_nan=True)
 
 
+@pytest.mark.parametrize(
+    ("expiry_dates", "expected_count", "expected_flow"),
+    [
+        ([pd.NaT, pd.NaT, pd.Timestamp("2099-01-01")], 2.0, -6.0),
+        ([pd.Timestamp("2019-01-01")] * 3, np.nan, np.nan),
+    ],
+)
+def test_get_flow_normalizes_by_active_pumps_only(expiry_dates, expected_count, expected_flow):
+    metadata = pd.DataFrame({
+        "MpCode": ["MOCK PCP 1 A", "MOCK PCP 1 B", "MOCK PCP 1 C"],
+        "Filtnr": [0, 0, 0],
+        "Verval_datum": expiry_dates,
+    })
+    df_plenty = pd.DataFrame(
+        {"CAWP01_FQ10R": [1.0], "CAWP01_FQ11R": [2.0]},
+        index=pd.DatetimeIndex(["2020-01-01"]),
+    )
+
+    np.testing.assert_allclose(io_plenty.get_nput(metadata), [expected_count] * 3)
+    np.testing.assert_allclose(io_plenty.get_flow(metadata, df_plenty), [expected_flow] * 3)
+    np.testing.assert_allclose(io_plenty.get_flow(metadata, df_plenty, divide_by_nput=False), [-12.0] * 3)
+
+
 def test_tra_alias_fun_matches_tra_alias_keys_and_uses_lambdas():
     assert set(io_plenty.tra_alias_fun) == set(io_plenty.tra_alias)
     for fun in io_plenty.tra_alias_fun.values():
