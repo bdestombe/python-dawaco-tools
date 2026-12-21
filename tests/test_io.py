@@ -1,12 +1,14 @@
+from datetime import UTC, datetime
 from types import SimpleNamespace
 
 import numpy as np
 import pandas as pd
 import pytest
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, text
 
 import dawacotools as dt
 from dawacotools import io as dawaco_io
+from tests.mock_dawaco import build_mock_dawaco_database
 
 
 def _get_meteo_series_from_isolated_table(tmp_path, rows, day_columns=None):
@@ -322,6 +324,26 @@ def test_get_daw_chemistry_combines_partial_point_matching_with_other_filters():
     assert dt.get_daw_chemistry("OCK00", filternr=2, partial_match_mpcode=True)["Monrec"].tolist() == [303]
     assert dt.get_daw_chemistry("OCK00", partial_match_mpcode=False).empty
     assert dt.get_daw_chemistry("NO_MATCH", partial_match_mpcode=True).empty
+
+
+def test_get_daw_chemistry_filters_by_inclusive_sampling_dates(tmp_path, monkeypatch):
+    engine = build_mock_dawaco_database(tmp_path / "intraday_chemistry.sqlite")
+    try:
+        with engine.begin() as connection:
+            connection.execute(text("UPDATE gwkmon SET datum = '2021-01-15 12:00:00' WHERE Recnum = 302"))
+        with monkeypatch.context() as patch:
+            patch.setattr(dawaco_io, "engine", engine)
+            same_day = dt.get_daw_chemistry("MOCK001", start_date="2021-01-15", end_date="2021-01-15")
+
+        assert same_day["Monrec"].tolist() == [302, 302]
+    finally:
+        engine.dispose()
+
+    assert dt.get_daw_chemistry("MOCK001", end_date="2021-01-14")["Monrec"].tolist() == [301, 301, 301]
+    assert dt.get_daw_chemistry("MOCK001", start_date=datetime(2021, 2, 1, 12, tzinfo=UTC))["Monrec"].tolist() == [303]
+    assert dt.get_daw_chemistry("MOCK001", end_date="2021-01-01", parnr=1)["Monrec"].tolist() == [301, 301]
+    with pytest.raises(ValueError, match="start_date"):
+        dt.get_daw_chemistry("MOCK001", start_date="2021-02-01", end_date="2021-01-01")
 
 
 def test_get_daw_chemistry_filters_by_parameter_name_substring():

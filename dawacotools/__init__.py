@@ -2,7 +2,7 @@
 
 from dawacotools import analysis, colors, io, io_plenty, plot
 from dawacotools.analysis import get_cluster_mps, get_well_info, potential_to_flow
-from dawacotools.chemistry import get_daw_chemistry
+from dawacotools.chemistry import estimate_redox, get_daw_chemistry
 from dawacotools.io import (
     create_connection_string,
     create_dawaco_engine,
@@ -33,6 +33,7 @@ __all__ = [
     "create_connection_string",
     "create_dawaco_engine",
     "df2gdf",
+    "estimate_redox",
     "get_cluster_mps",
     "get_connection_string",
     "get_daw_accesstowell",
