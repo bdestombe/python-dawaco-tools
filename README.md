@@ -101,6 +101,9 @@ no points. These predicates identify membership, not the sign or magnitude of a 
 
 ### Connection settings
 
+REGIS profiles use the DINOloket endpoint by default. To use a local NetCDF copy instead, set
+`DAWACOTOOLS_REGIS_PATH` to the file path before plotting or calling `get_regis_ds()`.
+
 By default, DAWACO SQL Server access uses ODBC Driver 18, database `Dawacoprod`, schema `dbo`, and `Authentication=ActiveDirectoryInteractive`. Users can override the Azure AD authentication mode without editing package code:
 
 ```powershell
