@@ -1,13 +1,15 @@
+from datetime import UTC, datetime
 from types import SimpleNamespace
 
 import numpy as np
 import pandas as pd
 import pytest
 import xarray as xr
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, text
 
 import dawacotools as dt
 from dawacotools import io as dawaco_io
+from tests.mock_dawaco import build_mock_dawaco_database
 
 
 def _get_meteo_series_from_isolated_table(tmp_path, rows, day_columns=None):
@@ -308,6 +310,93 @@ def test_get_daw_mon_dates_returns_unique_sorted_dates():
     dates = dt.get_daw_mon_dates(mpcode="MOCK001", filternr=1)
 
     assert list(dates) == [pd.Timestamp("2021-01-01"), pd.Timestamp("2021-01-15")]
+
+
+def test_get_daw_chemistry_preserves_reported_results():
+    results = dt.get_daw_chemistry("MOCK001")
+
+    assert list(results[["Monrec", "MpCode", "Filtnr", "Parnr"]].itertuples(index=False, name=None)) == [
+        (301, "MOCK001", 1, 1),
+        (301, "MOCK001", 1, 1),
+        (301, "MOCK001", 1, 2),
+        (302, "MOCK001", 1, 1),
+        (302, "MOCK001", 1, 999),
+        (303, "MOCK001", 2, 2),
+    ]
+    first = results.iloc[0]
+    assert first["Datum"] == pd.Timestamp("2021-01-01")
+    assert (first["Waarde"], first["Betr"], first["Naam"], first["Eenheid"]) == (
+        0.05,
+        "<",
+        "Synthetic parameter A",
+        "mg/L",
+    )
+    pd.testing.assert_series_equal(first, results.iloc[1], check_names=False)
+    assert results.loc[3, ["Waarde", "Betr"]].isna().all()
+    assert results.loc[4, "Waarde"] == 7.0
+    assert results.loc[4, ["Naam", "Eenheid"]].isna().all()
+    assert results.loc[5, "Waarde"] == 6.0
+    assert results.loc[5, "Eenheid"] == "ug/L"
+
+
+def test_get_daw_chemistry_filters_exact_point_screen_and_parameter():
+    assert dt.get_daw_chemistry("MOCK00").empty
+    assert dt.get_daw_chemistry("MOCK001", filternr="2")["Monrec"].tolist() == [303]
+    assert dt.get_daw_chemistry("MOCK001", parnr=2)["Monrec"].tolist() == [301, 303]
+    assert dt.get_daw_chemistry("MOCK001", filternr=1, parnr=2)["Monrec"].tolist() == [301]
+    assert dt.get_daw_chemistry("MOCK001", filternr=2, parnr=1).empty
+    with pytest.raises(ValueError, match="mpcode"):
+        dt.get_daw_chemistry(" ")
+
+
+def test_get_daw_chemistry_combines_partial_point_matching_with_other_filters():
+    results = dt.get_daw_chemistry("OCK00", filternr=1, parameter_name="parameter a", partial_match_mpcode=True)
+
+    assert results["Monrec"].tolist() == [301, 301, 302, 304]
+    assert set(results["MpCode"]) == {"MOCK001", "MOCK002"}
+    assert dt.get_daw_chemistry("OCK00", filternr=2, partial_match_mpcode=True)["Monrec"].tolist() == [303]
+    assert dt.get_daw_chemistry("OCK00", partial_match_mpcode=False).empty
+    assert dt.get_daw_chemistry("NO_MATCH", partial_match_mpcode=True).empty
+
+
+def test_get_daw_chemistry_filters_by_inclusive_sampling_dates(tmp_path, monkeypatch):
+    engine = build_mock_dawaco_database(tmp_path / "intraday_chemistry.sqlite")
+    try:
+        with engine.begin() as connection:
+            connection.execute(text("UPDATE gwkmon SET datum = '2021-01-15 12:00:00' WHERE Recnum = 302"))
+        with monkeypatch.context() as patch:
+            patch.setattr(dawaco_io, "engine", engine)
+            same_day = dt.get_daw_chemistry("MOCK001", start_date="2021-01-15", end_date="2021-01-15")
+
+        assert same_day["Monrec"].tolist() == [302, 302]
+    finally:
+        engine.dispose()
+
+    assert dt.get_daw_chemistry("MOCK001", end_date="2021-01-14")["Monrec"].tolist() == [301, 301, 301]
+    assert dt.get_daw_chemistry("MOCK001", start_date=datetime(2021, 2, 1, 12, tzinfo=UTC))["Monrec"].tolist() == [303]
+    assert dt.get_daw_chemistry("MOCK001", end_date="2021-01-01", parnr=1)["Monrec"].tolist() == [301, 301]
+    with pytest.raises(ValueError, match="start_date"):
+        dt.get_daw_chemistry("MOCK001", start_date="2021-02-01", end_date="2021-01-01")
+
+
+def test_get_daw_chemistry_filters_by_parameter_name_substring():
+    results = dt.get_daw_chemistry("MOCK001", parameter_name="pArAmEtEr b")
+
+    assert results["Monrec"].tolist() == [301, 303]
+    assert dt.get_daw_chemistry("MOCK001", parameter_name="parameter")["Parnr"].tolist() == [1, 1, 2, 1, 2]
+    assert dt.get_daw_chemistry("MOCK001", filternr=2, parameter_name="parameter b")["Monrec"].tolist() == [303]
+    assert dt.get_daw_chemistry("MOCK001", parnr=2, parameter_name="parameter b")["Monrec"].tolist() == [301, 303]
+    assert dt.get_daw_chemistry("MOCK001", parnr=1, parameter_name="parameter b").empty
+    assert dt.get_daw_chemistry("MOCK001", parameter_name="does not exist").empty
+    with pytest.raises(ValueError, match="parameter_name"):
+        dt.get_daw_chemistry("MOCK001", parameter_name=" ")
+
+
+@pytest.mark.parametrize("parameter_name", ["%", "_", "[B", "!"])
+def test_get_daw_chemistry_treats_name_search_characters_literally(parameter_name):
+    results = dt.get_daw_chemistry("MOCK001", parameter_name=parameter_name)
+
+    assert results["Parnr"].tolist() == [2, 2]
 
 
 def test_get_daw_ts_stijghgt_masks_sentinel_values_and_inserts_expected_gaps():
