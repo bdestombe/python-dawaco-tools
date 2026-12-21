@@ -277,6 +277,43 @@ def test_get_daw_mon_dates_returns_unique_sorted_dates():
     assert list(dates) == [pd.Timestamp("2021-01-01"), pd.Timestamp("2021-01-15")]
 
 
+def test_get_daw_chemistry_preserves_reported_results():
+    results = dt.get_daw_chemistry("MOCK001")
+
+    assert list(results[["Monrec", "MpCode", "Filtnr", "Parnr"]].itertuples(index=False, name=None)) == [
+        (301, "MOCK001", 1, 1),
+        (301, "MOCK001", 1, 1),
+        (301, "MOCK001", 1, 2),
+        (302, "MOCK001", 1, 1),
+        (302, "MOCK001", 1, 999),
+        (303, "MOCK001", 2, 2),
+    ]
+    first = results.iloc[0]
+    assert first["Datum"] == pd.Timestamp("2021-01-01")
+    assert (first["Waarde"], first["Betr"], first["Naam"], first["Eenheid"]) == (
+        0.05,
+        "<",
+        "Synthetic parameter A",
+        "mg/L",
+    )
+    pd.testing.assert_series_equal(first, results.iloc[1], check_names=False)
+    assert results.loc[3, ["Waarde", "Betr"]].isna().all()
+    assert results.loc[4, "Waarde"] == 7.0
+    assert results.loc[4, ["Naam", "Eenheid"]].isna().all()
+    assert results.loc[5, "Waarde"] == 6.0
+    assert results.loc[5, "Eenheid"] == "ug/L"
+
+
+def test_get_daw_chemistry_filters_exact_point_screen_and_parameter():
+    assert dt.get_daw_chemistry("MOCK00").empty
+    assert dt.get_daw_chemistry("MOCK001", filternr="2")["Monrec"].tolist() == [303]
+    assert dt.get_daw_chemistry("MOCK001", parnr=2)["Monrec"].tolist() == [301, 303]
+    assert dt.get_daw_chemistry("MOCK001", filternr=1, parnr=2)["Monrec"].tolist() == [301]
+    assert dt.get_daw_chemistry("MOCK001", filternr=2, parnr=1).empty
+    with pytest.raises(ValueError, match="mpcode"):
+        dt.get_daw_chemistry(" ")
+
+
 def test_get_daw_ts_stijghgt_masks_sentinel_values_and_inserts_expected_gaps():
     series = dt.get_daw_ts_stijghgt(mpcode="MOCK001", filternr=1)
 

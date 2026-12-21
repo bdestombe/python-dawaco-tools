@@ -28,6 +28,7 @@ def build_mock_dawaco_database(database_path: Path) -> Engine:
         _write_sensor_changes(connection)
         _write_refpunt_adjustments(connection)
         _write_monitoring_dates(connection)
+        _write_chemistry(connection)
         _write_meteo(connection)
         _write_boring(connection)
         _write_triwaco(connection)
@@ -205,11 +206,27 @@ def _write_refpunt_adjustments(connection: Connection) -> None:
 
 def _write_monitoring_dates(connection: Connection) -> None:
     pd.DataFrame([
-        {"filtrec": 101, "datum": "2021-01-01"},
-        {"filtrec": 101, "datum": "2021-01-15"},
-        {"filtrec": 102, "datum": "2021-02-01"},
-        {"filtrec": 103, "datum": "2021-03-01"},
+        {"Recnum": 301, "filtrec": 101, "datum": "2021-01-01"},
+        {"Recnum": 302, "filtrec": 101, "datum": "2021-01-15"},
+        {"Recnum": 303, "filtrec": 102, "datum": "2021-02-01"},
+        {"Recnum": 304, "filtrec": 103, "datum": "2021-03-01"},
     ]).to_sql("gwkmon", connection, index=False, if_exists="replace")
+
+
+def _write_chemistry(connection: Connection) -> None:
+    pd.DataFrame([
+        {"Monrec": 301, "Parnr": 1, "Waarde": 0.05, "Betr": "<"},
+        {"Monrec": 301, "Parnr": 1, "Waarde": 0.05, "Betr": "<"},
+        {"Monrec": 301, "Parnr": 2, "Waarde": 4.0, "Betr": None},
+        {"Monrec": 302, "Parnr": 1, "Waarde": None, "Betr": None},
+        {"Monrec": 302, "Parnr": 999, "Waarde": 7.0, "Betr": None},
+        {"Monrec": 303, "Parnr": 2, "Waarde": 6.0, "Betr": None},
+        {"Monrec": 304, "Parnr": 1, "Waarde": 1.0, "Betr": None},
+    ]).to_sql("gwkmet", connection, index=False, if_exists="replace")
+    pd.DataFrame([
+        {"Parnr": 1, "Naam": "Synthetic parameter A", "Eenheid": "mg/L"},
+        {"Parnr": 2, "Naam": "Synthetic parameter B", "Eenheid": "ug/L"},
+    ]).to_sql("gwkpar", connection, index=False, if_exists="replace")
 
 
 def _write_meteo(connection: Connection) -> None:
