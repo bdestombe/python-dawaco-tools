@@ -1,14 +1,19 @@
 """Plotting functions for visualizing groundwater and geological data."""
 
+from operator import itemgetter
+
 import contextily as ctx
 import matplotlib.pyplot as plt
 import numpy as np
+import pandas as pd
 import xarray as xr
 
 # import locale
-from matplotlib import dates
+from matplotlib import dates, patheffects
+from matplotlib.axes import Axes
 from matplotlib.collections import LineCollection, PatchCollection
 from matplotlib.patches import Polygon
+from matplotlib.text import Text
 from xyzservices import TileProvider
 
 from dawacotools.colors import boorlegenda_dawaco, tno_colors
@@ -32,6 +37,145 @@ BORING_COMPONENT_WIDTHS = {
     4: [0, 0.4, 0.6, 0.8, 1],
 }
 MIN_GWS_OBSERVATIONS_FOR_MAP = 10
+GWS_PICK_RADIUS = 5
+
+
+def label_lines_left(
+    ax: Axes, *, x_position: float = 0.02, min_label_spacing: float = 12, fontsize: float | str = "x-small"
+) -> list[Text]:
+    """Label visible lines where they cross a position near the left edge.
+
+    Parameters
+    ----------
+    ax : matplotlib.axes.Axes
+        Axes containing the lines to label.
+    x_position : float, default 0.02
+        Horizontal position as a fraction of the axes width.
+    min_label_spacing : float, default 12
+        Minimum vertical spacing in display pixels, reduced if the labels
+        cannot all fit at that spacing.
+    fontsize : float or str, default "x-small"
+        Font size passed to :meth:`matplotlib.axes.Axes.text`.
+
+    Returns
+    -------
+    list of matplotlib.text.Text
+        Labels placed for the current axes limits, ordered from bottom to top.
+    """
+    x_pixel = ax.transAxes.transform((x_position, 0))[0]
+    bottom, top = ax.bbox.ymin, ax.bbox.ymax
+    labels = []
+    for line in ax.lines:
+        label = line.get_label()
+        if (
+            not line.get_visible()
+            or not isinstance(label, str)
+            or not label
+            or label.startswith("_")
+            or line.get_linestyle() == "None"
+        ):
+            continue
+
+        points = line.get_transform().transform(line.get_path().vertices)
+        start, end = points[:-1], points[1:]
+        crosses = (np.minimum(start[:, 0], end[:, 0]) <= x_pixel) & (x_pixel <= np.maximum(start[:, 0], end[:, 0]))
+        finite = np.isfinite(start).all(axis=1) & np.isfinite(end).all(axis=1)
+        for i in np.flatnonzero(crosses & finite & (start[:, 0] != end[:, 0])):
+            x0, y0 = start[i]
+            x1, y1 = end[i]
+            y_pixel = y0 + (x_pixel - x0) * (y1 - y0) / (x1 - x0)
+            if bottom <= y_pixel <= top:
+                labels.append((y_pixel, label, line.get_color()))
+                break
+
+    if not labels:
+        return []
+
+    labels.sort(key=itemgetter(0))
+    positions = [y for y, _, _ in labels]
+    if len(positions) > 1:
+        spacing = min(min_label_spacing, (top - bottom) / (len(positions) - 1))
+        for i in range(1, len(positions)):
+            positions[i] = max(positions[i], positions[i - 1] + spacing)
+        positions[-1] = min(positions[-1], top)
+        for i in range(len(positions) - 2, -1, -1):
+            positions[i] = min(positions[i], positions[i + 1] - spacing)
+
+    transform = ax.get_yaxis_transform()
+    inverse = transform.inverted()
+    return [
+        ax.text(
+            x_position,
+            inverse.transform((x_pixel, y_pixel))[1],
+            label,
+            color=color,
+            fontsize=fontsize,
+            ha="left",
+            va="center",
+            clip_on=True,
+            transform=transform,
+            path_effects=[patheffects.withStroke(linewidth=3, foreground=ax.get_facecolor())],
+        )
+        for (_, label, color), y_pixel in zip(labels, positions, strict=True)
+    ]
+
+
+def _connect_gws_picker(ax, wells_by_line):
+    if not wells_by_line:
+        return
+
+    textbox = ax.text(
+        0.99,
+        0.98,
+        "Klik op een grondwaterstand",
+        transform=ax.transAxes,
+        ha="right",
+        va="top",
+        fontsize="x-small",
+        bbox={"boxstyle": "round,pad=0.3", "facecolor": "white", "edgecolor": "0.5", "alpha": 0.9},
+        zorder=10,
+    )
+    (marker,) = ax.plot([], [], "o", markerfacecolor="white", visible=False, label="_selected_gws_point", zorder=11)
+    canvas = ax.figure.canvas
+    last_mouse = None
+    best_distance = np.inf
+
+    def on_pick(event):
+        nonlocal last_mouse, best_distance
+        line = event.artist
+        if line not in wells_by_line:
+            return
+
+        candidates = np.asarray(event.ind, dtype=np.intp)
+        points = line.get_xydata()
+        candidates = candidates[np.isfinite(points[candidates]).all(axis=1)]
+        if not candidates.size:
+            return
+
+        mouse = event.mouseevent
+        display = line.get_transform().transform(points[candidates])
+        distances = np.hypot(display[:, 0] - mouse.x, display[:, 1] - mouse.y)
+        nearest = np.argmin(distances)
+        if mouse is last_mouse and distances[nearest] >= best_distance:
+            return
+
+        i = candidates[nearest]
+        original_date = line.get_xdata()[i]
+        timestamp = original_date.start_time if isinstance(original_date, pd.Period) else pd.Timestamp(original_date)
+        if not isinstance(timestamp, pd.Timestamp):
+            return
+
+        last_mouse, best_distance = mouse, distances[nearest]
+        date_text = timestamp.strftime("%Y-%m-%d" if timestamp == timestamp.normalize() else "%Y-%m-%d %H:%M")
+        mpcode, filtnr = wells_by_line[line]
+        x, value = points[i]
+        marker.set_data([x], [value])
+        marker.set_markeredgecolor(line.get_color())
+        marker.set_visible(True)
+        textbox.set_text(f"MpCode: {mpcode}\nFilternr: {filtnr}\nDatum: {date_text}\nWaarde: {value:.3f} mNAP")
+        canvas.draw_idle()
+
+    canvas.mpl_connect("pick_event", on_pick)
 
 
 def plot_daw_triwaco(df, ax, zlim=-60):
@@ -543,6 +687,7 @@ def plot_daw_mp(mpcode, fp_model_ds=None, dy_map=50.0, map_type="satelite"):
     has_gws = mps_map["StygMeting"].notna() if "StygMeting" in mps_map else np.full(len(mps_map), True)
     nearby_mpcodes = distances[has_gws].sort_values().head(4).index
     filters_near = filters_map[filters_map["MpCode"].isin(nearby_mpcodes)]
+    wells_by_line = {}
 
     for _index, f in filters_near.iterrows():
         mpc = f.MpCode
@@ -551,6 +696,10 @@ def plot_daw_mp(mpcode, fp_model_ds=None, dy_map=50.0, map_type="satelite"):
 
         gws = get_daw_ts_stijghgt(mpcode=mpc, filternr=f.Filtnr)
         gws.plot(ax=ax_ts_gws, label=label, linewidth=0.7)
+        if gws.notna().any():
+            line = ax_ts_gws.lines[-1]
+            line.set_picker(GWS_PICK_RADIUS)
+            wells_by_line[line] = (mpc, f.Filtnr)
 
         mon_dates = get_daw_mon_dates(mpcode=mpc, filternr=f.Filtnr)
 
@@ -568,6 +717,9 @@ def plot_daw_mp(mpcode, fp_model_ds=None, dy_map=50.0, map_type="satelite"):
     tmin, tmax = ax_ts_gws.get_xlim()
     plot_knmi_meteo(ax_ts_meteo, x, y, tmin=tmin, tmax=tmax)
 
+    # Place labels inside Matplotlib's default margins for irregular time series.
+    label_lines_left(ax_ts_gws, x_position=0.06)
+    _connect_gws_picker(ax_ts_gws, wells_by_line)
     return fig
 
 

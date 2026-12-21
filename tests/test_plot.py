@@ -6,13 +6,22 @@ mpl.use("Agg")
 import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
+import pytest
 import xarray as xr
+from matplotlib.backend_bases import MouseButton, MouseEvent
 
 import dawacotools as dt
 from dawacotools import plot as dawaco_plot
 
 
-def test_plot_daw_mp_uses_filter_mpcode_column_and_triwaco_tuple_zlim(monkeypatch):
+@pytest.mark.parametrize(
+    ("gws_index", "date_text"),
+    [
+        (pd.date_range("2020-01-01", periods=2, freq="D"), "2020-01-02"),
+        (pd.DatetimeIndex(["2020-01-01 01:00", "2020-01-02 02:30"]), "2020-01-02 02:30"),
+    ],
+)
+def test_plot_daw_mp_uses_filter_mpcode_column_and_triwaco_tuple_zlim(monkeypatch, gws_index, date_text):
     def fake_get_daw_boring(*_args, **_kwargs):
         return pd.DataFrame()
 
@@ -29,7 +38,6 @@ def test_plot_daw_mp_uses_filter_mpcode_column_and_triwaco_tuple_zlim(monkeypatc
     monkeypatch.setattr(dawaco_plot, "plot_daw_mp_map", fake_plot_daw_mp_map)
     monkeypatch.setattr(dawaco_plot, "plot_knmi_meteo", fake_plot_knmi_meteo)
     monkeypatch.setattr(dawaco_plot, "get_daw_mon_dates", fake_get_daw_mon_dates)
-    gws_index = pd.date_range("2020-01-01", periods=2, freq="D")
 
     def fake_get_daw_ts_stijghgt(mpcode, filternr):
         assert isinstance(mpcode, str)
@@ -40,7 +48,37 @@ def test_plot_daw_mp_uses_filter_mpcode_column_and_triwaco_tuple_zlim(monkeypatc
 
     fig = dawaco_plot.plot_daw_mp("MOCK001", map_type="satelite")
 
-    assert fig.axes
+    ax = fig.axes[0]
+    line = next(line for line in ax.lines if line.get_label() == "MOCK001-F1")
+    assert line.pickable()
+    assert {"MOCK001-F1", "MOCK001-F2"} <= {text.get_text() for text in ax.texts}
+    fig.canvas.draw()
+    x, y = line.get_transform().transform(line.get_xydata()[1])
+    mouse = MouseEvent("button_press_event", fig.canvas, x, y, button=MouseButton.LEFT)
+    fig.canvas.callbacks.process("button_press_event", mouse)
+    assert any(
+        text.get_text() == f"MpCode: MOCK001\nFilternr: 1\nDatum: {date_text}\nWaarde: 1.100 mNAP" for text in ax.texts
+    )
+    marker = next(line for line in ax.lines if line.get_label() == "_selected_gws_point")
+    assert marker.get_visible()
+    np.testing.assert_array_equal(marker.get_xydata(), line.get_xydata()[[1]])
+    plt.close(fig)
+
+
+def test_label_lines_left_spreads_crowded_labels_without_bridging_gaps():
+    fig, ax = plt.subplots()
+    ax.plot([0, 4], [1, 2], label="lower", color="red")
+    ax.plot([0, 4], [1.001, 2.001], label="upper", color="blue")
+    ax.plot([0, 1, 2, 4], [1, np.nan, np.nan, 2], label="gap")
+    ax.set(xlim=(0, 4), ylim=(1, 2))
+
+    texts = dawaco_plot.label_lines_left(ax, x_position=0.25, min_label_spacing=20)
+
+    assert [text.get_text() for text in texts] == ["lower", "upper"]
+    assert [text.get_color() for text in texts] == ["red", "blue"]
+    np.testing.assert_allclose(texts[0].get_position(), (0.25, 1.25))
+    y_pixels = [text.get_transform().transform(text.get_position())[1] for text in texts]
+    assert y_pixels[1] - y_pixels[0] >= 20 - 1e-9
     plt.close(fig)
 
 
